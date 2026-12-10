@@ -1,7 +1,9 @@
-/* Cincinnati Cornhole Club stats site. Data comes from data/site.json, published by the club's stats app. */
+/* Cincinnati Cornhole Club stats site. Data comes from data/monday.json, thursday.json and all.json, published by the
+   club's stats app. Only the view being looked at is downloaded (96.44). */
 (function () {
   "use strict";
-  var DATA = null;
+  var DATA = { leagues: {}, v: {} };
+  var LOADING = {};
   var COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"];
   var view = document.getElementById("view");
   var tip = document.createElement("div");
@@ -17,7 +19,7 @@
   function getLeague() {
     var saved = null;
     try { saved = localStorage.getItem("league"); } catch (e) { /* private mode */ }
-    return saved === "monday" || saved === "thursday" || (saved === "all" && (!DATA || DATA.leagues.all)) ? saved : null;
+    return saved === "monday" || saved === "thursday" || (saved === "all" && (!DATA.known || DATA.v.all)) ? saved : null;
   }
   function setLeague(l) {
     document.body.setAttribute("data-league", l);
@@ -200,7 +202,7 @@
     if (!p || !p.recent || !p.recent.length) return "";
     var r = p.recent[0];
     var ev = lg.events.filter(function (e) { return e.date === r.date; })[0];
-    var teams = ev && ev.standings ? ev.standings.length : 0;
+    var teams = r.of || (ev && ev.standings ? ev.standings.length : 0);
     var day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][new Date(r.date + "T12:00:00").getDay()];
     function box(big, label) {
       return '<div class="ln-box"><div class="ln-n">' + big + '</div><div class="ln-l">' + label + "</div></div>";
@@ -216,11 +218,32 @@
       '<a class="act" href="#/night/' + r.date + '">That night &rarr;</a></div></div>';
   }
 
+  // "A year ago this week" (96.45): the night closest to 52 weeks ago (same weekday), if there was one within 3 days.
+  // ?today=YYYY-MM-DD previews another day.
+  function yearAgoCard(lg) {
+    var forced = (location.search.match(/[?&]today=(\d{4}-\d{2}-\d{2})/) || [])[1];
+    var now = forced ? new Date(forced + "T12:00:00") : new Date();
+    var target = new Date(now.getTime() - 364 * 86400000);
+    var best = null, gap = 99;
+    lg.events.forEach(function (e) {
+      var g = Math.abs((new Date(e.date + "T12:00:00") - target) / 86400000);
+      if (g <= 3 && g < gap) { best = e; gap = g; }
+    });
+    if (!best) return "";
+    var day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][new Date(best.date + "T12:00:00").getDay()];
+    var win = best.standings && best.standings[0];
+    return '<div class="card last-night year-ago"><div class="label">&#128197; A year ago this week &bull; ' + esc(day) + ", " + esc(d8(best.date, true)) + tag(best) + "</div>" +
+      '<div class="ln-big">' + best.players + " players came out</div>" +
+      (win ? '<div class="note">Champions: ' + teamLinks(win.team) + " (" + win.wins + "-" + win.losses + ")</div>" : "") +
+      '<div style="margin-top:10px"><a class="act" href="#/night/' + best.date + '">See that night &rarr;</a></div></div>';
+  }
+
   function home() {
     var lg = L(), ev = lg.events[0];
     var html = "<h1>" + esc(title(league())) + "</h1>";
     html += '<p class="sub">' + esc(span(lg)) + " &bull; " + lg.events.length + " nights &bull; " + lg.players.length + " players</p>";
     html += lastNightCard(lg);
+    html += yearAgoCard(lg);
     html += homeScreenTip();
     html += '<div style="margin-top:14px"><input class="search" id="q" type="search" placeholder="Find a player&hellip;" autocomplete="off"></div>';
     html += '<div id="results"></div>';
@@ -318,7 +341,9 @@
     var lg = L();
     var p = lg.players.filter(function (x) { return x.name === name; })[0];
     if (!p) {
-      var other = league() !== "all" && DATA.leagues[league() === "monday" ? "thursday" : "monday"].players.some(function (x) { return x.name === name; });
+      var otherLg = league() === "monday" ? "thursday" : "monday";
+      if (league() !== "all" && !DATA.leagues[otherLg]) { loadThen(otherLg); return; }
+      var other = league() !== "all" && DATA.leagues[otherLg].players.some(function (x) { return x.name === name; });
       view.innerHTML = '<a class="back" href="#/players">&larr; Players</a><div class="empty"><h1>' + esc(name) + "</h1><p class=\"muted\">No " + esc(title(league())) +
         " nights yet." + (other ? ' <a href="#" id="flip">See their ' + (league() === "monday" ? "Thursday" : "Monday") + " stats &rarr;</a>" : "") + "</p></div>";
       var flip = document.getElementById("flip");
@@ -422,22 +447,23 @@
   }
 
   // The Month in Bags (96.37): everyone's month in numbers - nothing individual. Newest month first.
-  var monthPick = 0;
+  var monthPick = 0, yearMode = false;
   function monthCard(lg) {
-    var months = lg.months || [];
+    var months = (yearMode && lg.years && lg.years.length) ? lg.years : (lg.months || []);
     if (!months.length) return "";
     if (monthPick >= months.length) monthPick = 0;
     var m = months[monthPick];
-    var name = m.label.split(" ")[0];
+    var name = m.year ? m.label : m.label.split(" ")[0];
     function box(big, label) {
       return '<div class="ln-box"><div class="ln-n">' + big + '</div><div class="ln-l">' + label + "</div></div>";
     }
-    var older = monthPick < months.length - 1 ? '<a href="#" class="mib-nav" data-step="1">&lsaquo; ' + esc(months[monthPick + 1].label.split(" ")[0].slice(0, 3)) + "</a>" : "";
-    var newer = monthPick > 0 ? '<a href="#" class="mib-nav" data-step="-1">' + esc(months[monthPick - 1].label.split(" ")[0].slice(0, 3)) + " &rsaquo;</a>" : "";
-    var html = '<div class="card last-night mib"><div class="mib-top"><div class="label">&#127805; ' + esc(name) + " in bags" +
-      (m.complete ? "" : " (so far)") + '</div><div class="mib-navs">' + older + newer + "</div></div>" +
+    var older = monthPick < months.length - 1 ? '<a href="#" class="mib-nav" data-step="1">&lsaquo; ' + esc(months[monthPick + 1].year ? months[monthPick + 1].label : months[monthPick + 1].label.split(" ")[0].slice(0, 3)) + "</a>" : "";
+    var newer = monthPick > 0 ? '<a href="#" class="mib-nav" data-step="-1">' + esc(months[monthPick - 1].year ? months[monthPick - 1].label : months[monthPick - 1].label.split(" ")[0].slice(0, 3)) + " &rsaquo;</a>" : "";
+    var flip = (lg.years && lg.years.length) ? '<a href="#" class="mib-mode">' + (yearMode ? "Months" : "Whole year") + " &rsaquo;</a>" : "";
+    var html = '<div class="card last-night mib"><div class="mib-top"><div class="label">&#127805; ' + esc(name) + (m.year ? " year in review" : " in bags") +
+      (m.complete ? "" : " (so far)") + '</div><div class="mib-navs">' + older + newer + flip + "</div></div>" +
       '<div class="ln-big">' + m.bags.toLocaleString() + " bags thrown</div>" +
-      '<div class="note">about ' + m.tons + " tons of corn &bull; about " + m.miles + " miles of tossing &bull; " + m.nights + " night" + (m.nights === 1 ? "" : "s") + "</div>" +
+      '<div class="note">about ' + m.tons + " tons of corn &bull; about " + m.miles.toLocaleString() + " miles of tossing &bull; " + m.nights + " night" + (m.nights === 1 ? "" : "s") + "</div>" +
       '<div class="ln-boxes">' + box(m.fours.toLocaleString(), "four-baggers<br>from " + m.fourPlayers + " players") +
       box(m.inPct == null ? "-" : m.inPct + "%", "in the hole") + box(m.games.toLocaleString(), "games") + "</div>" +
       '<div class="ln-boxes">' + box(m.onePoint, "one-point games") + box(m.cancels, "four-baggers canceled out") +
@@ -447,9 +473,14 @@
         return "&#127881; " + esc(d8(x.date)) + " &nbsp;<b>" + esc(x.text.charAt(0).toUpperCase() + x.text.slice(1)) + "</b>";
       }).join("<br>") + "</div>";
     }
+    if (m.winners && m.winners.length) {
+      var wn = m.winners.map(esc);
+      html += '<div class="mib-head">' + wn.length + " different players won a night</div><div class=\"mib-list\">" +
+        (wn.length > 1 ? wn.slice(0, -1).join(", ") + " and " + wn[wn.length - 1] : wn[0]) + "</div>";
+    }
     if (m.champions.length) {
       html += '<div class="mib-head">Champions</div><div class="mib-list">' + m.champions.map(function (c) {
-        return '<a href="#/night/' + c.date + '">' + esc(d8(c.date)) + "</a> &nbsp;<b>" + esc(c.team) + "</b>";
+        return '<a href="#/night/' + c.date + '">' + esc(d8(c.date)) + "</a>" + (c.label ? ' <span class="tourney">' + esc(c.label) + "</span>" : "") + " &nbsp;<b>" + esc(c.team) + "</b>";
       }).join("<br>") + "</div>";
     }
     if (m.welcome.length) {
@@ -460,6 +491,14 @@
     return html + "</div>";
   }
   function bindMonthCard() {
+    var mode = view.querySelector(".mib-mode");
+    if (mode) mode.addEventListener("click", function (e) {
+      e.preventDefault();
+      yearMode = !yearMode;
+      monthPick = 0;
+      var card = view.querySelector(".mib");
+      if (card) { card.outerHTML = monthCard(L()); bindMonthCard(); }
+    });
     var links = view.querySelectorAll(".mib-nav");
     for (var i = 0; i < links.length; i++) links[i].addEventListener("click", function (e) {
       e.preventDefault();
@@ -476,7 +515,8 @@
       monthCard(lg) + "<div class=\"card\" style=\"margin-top:14px;padding:0\">";
     lg.events.forEach(function (ev) {
       var win = ev.standings[0];
-      html += '<a class="list-link" href="#/night/' + ev.date + '"><span class="date">' + d8(ev.date) + " " + ev.date.slice(0, 4) + tag(ev) + '</span><span class="who">' +
+      html += '<a class="list-link" href="#/night/' + ev.date + '"><span class="date">' + d8(ev.date) + " " + ev.date.slice(0, 4) + tag(ev) +
+        (ev.label || ev.tournament ? ' <span class="tourney">League Tournament</span>' : "") + '</span><span class="who">' +
         (win ? "1st: " + esc(win.team) + " (" + win.wins + "-" + win.losses + ")" : "") + '</span><span class="count">' + ev.players + " players</span></a>";
     });
     view.innerHTML = html + "</div>";
@@ -488,11 +528,12 @@
     var ev = lg.events.filter(function (e) { return e.date === date; })[0];
     if (!ev) {
       var other = league() === "monday" ? "thursday" : "monday";
+      if (league() !== "all" && !DATA.leagues[other]) { loadThen(other); return; }
       if (league() !== "all" && DATA.leagues[other].events.some(function (e) { return e.date === date; })) { setLeague(other); return night(date); }
       view.innerHTML = '<a class="back" href="#/nights">&larr; Nights</a><p class="muted">No night on ' + esc(date) + ".</p>";
       return;
     }
-    var html = '<a class="back" href="#/nights">&larr; Nights</a><h1>' + d8(ev.date, true) + "</h1><p class=\"sub\">" + esc(title(ev.league || league())) + " &bull; " + ev.players + " players</p>";
+    var html = '<a class="back" href="#/nights">&larr; Nights</a><h1>' + d8(ev.date, true) + "</h1><p class=\"sub\">" + (ev.label ? esc(ev.label) + " &bull; " : "") + esc(title(ev.league || league())) + " &bull; " + ev.players + " players</p>";
     html += actionRow([{ act: "share", label: "&#8599; Share this night" }]);
     html += highlights(ev.highlights);
     if (ev.slides && ev.slides.length) {
@@ -504,6 +545,12 @@
     ev.standings.forEach(function (t) {
       html += "<tr><td>" + ord(t.place) + '</td><td class="l">' + teamLinks(t.team) + "</td><td>" + t.wins + "-" + t.losses + "</td><td>" + num(t.ppr) + '</td><td class="hide-sm">' + signed(t.dpr) + "</td></tr>";
     });
+    if (ev.tournament && ev.tournament.length) {
+      html += "</tbody></table></div><h2>League Tournament</h2><div class=\"table-wrap\"><table><thead><tr><th>Place</th><th class=\"l\">Team</th><th>Record</th><th>Team PPR</th><th class=\"hide-sm\">Team DPR</th></tr></thead><tbody>";
+      ev.tournament.forEach(function (t) {
+        html += "<tr><td>" + ord(t.place) + '</td><td class="l">' + teamLinks(t.team) + "</td><td>" + t.wins + "-" + t.losses + "</td><td>" + num(t.ppr) + '</td><td class="hide-sm">' + signed(t.dpr) + "</td></tr>";
+      });
+    }
     html += "</tbody></table></div><h2>Every player</h2><div class=\"table-wrap\"><table><thead><tr><th class=\"l\">Player</th><th>PPR</th><th>DPR</th><th>4-Bag</th><th class=\"hide-sm\">Rounds</th></tr></thead><tbody>";
     ev.leaders.forEach(function (r) {
       html += '<tr><td class="l">' + playerLink(r.name) + "</td><td>" + num(r.ppr) + "</td><td>" + signed(r.dpr) + "</td><td>" + (r.fours || 0) + '</td><td class="hide-sm">' + (r.rounds || 0) + "</td></tr>";
@@ -819,10 +866,39 @@
   }
 
   // ------------------------------------------------------------------ routing
+  // Download a view's stats once (the browser keeps it until the stats change), then show the page.
+  function load(lg) {
+    if (DATA.leagues[lg]) return Promise.resolve();
+    if (!LOADING[lg]) {
+      LOADING[lg] = fetch("data/" + lg + ".json?v=" + (DATA.v[lg] || Date.now())).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        return r.json();
+      }).then(function (file) {
+        DATA.leagues[lg] = file.data;
+        if (!DATA.generatedAt && file.generatedAt) { DATA.generatedAt = file.generatedAt; showUpdated(); }
+        delete LOADING[lg];
+      }, function (err) { delete LOADING[lg]; throw err; });
+    }
+    return LOADING[lg];
+  }
+  function loadThen(lg) {
+    view.innerHTML = '<p class="muted">Loading&hellip;</p>';
+    load(lg).then(route).catch(function () {
+      view.innerHTML = '<p class="muted">The stats could not be loaded. Please try again in a minute.</p>';
+    });
+  }
+  function showUpdated() {
+    var g = String(DATA.generatedAt || "");
+    var el = document.getElementById("updated");
+    if (el && g) el.textContent = "Updated " + d8(g.slice(0, 10), true) + (g.length > 11 ? " at " + g.slice(11, 16) : "") + ".";
+  }
+
   function route() {
     tip.style.display = "none";
     var hash = location.hash.replace(/^#\/?/, "");
     var parts = hash.split("/"), page = parts[0] || "home", arg = decodeURIComponent(parts.slice(1).join("/"));
+    if (page === "league" && league() !== "thursday") setLeague("thursday");
+    if (!DATA.leagues[league()]) { loadThen(league()); return; }
     var tabs = document.querySelectorAll("[data-tab]");
     var tabName = { player: "players", night: "nights", vs: "players" }[page] || page;
     for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle("on", tabs[i].getAttribute("data-tab") === tabName);
@@ -864,21 +940,22 @@
   }
   window.addEventListener("hashchange", route);
 
-  fetch("data/site.json?v=" + Date.now()).then(function (r) {
-    if (!r.ok) throw new Error(r.status);
-    return r.json();
-  }).then(function (data) {
-    DATA = data;
-    if (!data.leagues.all) {   // older data without the All view
-      var allBtn = document.querySelector('[data-set-league="all"]');
-      if (allBtn) allBtn.style.display = "none";
+  // Which files exist and their fingerprints are written into the page when it's published.
+  try {
+    var meta = document.querySelector('meta[name="site-data"]');
+    if (meta) {
+      var info = JSON.parse(meta.getAttribute("content"));
+      DATA.v = info.v || {};
+      DATA.known = true;
+      DATA.generatedAt = info.generatedAt || null;
     }
-    var shared = (location.search.match(/[?&]l=(monday|thursday|all)/) || [])[1];
-    setLeague(shared || getLeague() || "monday");   // first visit opens on Monday; after that, whichever they picked last
-    var g = String(data.generatedAt || "");
-    document.getElementById("updated").textContent = "Updated " + d8(g.slice(0, 10), true) + (g.length > 11 ? " at " + g.slice(11, 16) : "") + ".";
-    route();
-  }).catch(function () {
-    view.innerHTML = '<p class="muted">The stats could not be loaded. Please try again in a minute.</p>';
-  });
+  } catch (e) { /* an older page: load with today's time stamp instead */ }
+  if (DATA.known && !DATA.v.all) {
+    var allBtn = document.querySelector('[data-set-league="all"]');
+    if (allBtn) allBtn.style.display = "none";
+  }
+  var shared = (location.search.match(/[?&]l=(monday|thursday|all)/) || [])[1];
+  setLeague(shared || getLeague() || "monday");   // first visit opens on Monday; after that, whichever they picked last
+  showUpdated();
+  route();
 })();
